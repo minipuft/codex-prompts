@@ -106,17 +106,45 @@ jobs:
             *) echo "ERROR: server did not answer initialize. Got: ${RESPONSE:-<nothing>}"; exit 1 ;;
           esac
 
-      - name: Drive a hook so hooks/lib resolution is proven
+      # session-skills.py loads no upstream script, so driving it alone passed while the
+      # adapters that do crashed. Every registered hook is started, as Codex starts it.
+      - name: Start every registered hook from the staged tree
         run: |
           set -euo pipefail
           cd "$STAGE"
-          PAYLOAD='{"session_id":"ci","cwd":"'"$STAGE"'","hook_event_name":"SessionStart","source":"startup","model":"ci","permission_mode":"default","transcript_path":"/dev/null"}'
-          if ! printf '%s\n' "$PAYLOAD" \
-              | CLAUDE_PLUGIN_ROOT="$STAGE" PLUGIN_ROOT="$STAGE" timeout 120 python3 hooks/session-skills.py > /dev/null; then
-            echo "ERROR: SessionStart adapter failed — Codex reads that as a BLOCK on the event"
-            exit 1
-          fi
-          echo "SessionStart adapter ran and resolved hooks/lib"
+          export MCP_WORKSPACE="$(mktemp -d)"
+          mkdir -p "$MCP_WORKSPACE/server/runtime-state"
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          stage = os.environ["STAGE"]
+          events = json.load(open("hooks/hooks.json"))["hooks"]
+          env = {**os.environ, "CLAUDE_PLUGIN_ROOT": stage, "PLUGIN_ROOT": stage}
+          started, failed = 0, []
+          for event, matchers in events.items():
+              for matcher in matchers:
+                  for hook in matcher["hooks"]:
+                      script = hook["command"].rsplit("/", 1)[-1]
+                      payload = {
+                          "hook_event_name": event, "session_id": "ci", "source": "startup",
+                          "prompt": "hello", "tool_name": "Bash",
+                          "tool_input": {"command": "true"}, "tool_response": "",
+                          "cwd": stage, "permission_mode": "default", "transcript_path": None,
+                      }
+                      r = subprocess.run(["python3", f"hooks/{script}"], input=json.dumps(payload),
+                                         capture_output=True, text=True, env=env, timeout=120)
+                      started += 1
+                      print(f"{event:18} {script:28} exit {r.returncode}")
+                      if r.returncode != 0:
+                          last = (r.stderr.strip().splitlines() or ["<no stderr>"])[-1]
+                          failed.append(f"{script} (exit {r.returncode}): {last}")
+          if started == 0:
+              sys.exit("ERROR: hooks/hooks.json registers no hooks")
+          if failed:
+              print(f"ERROR: {len(failed)} of {started} hooks failed to start:")
+              print("\n".join(f"  {f}" for f in failed))
+              sys.exit(1)
+          print(f"all {started} registered hooks started from the dist tree")
+          PY
 
       - name: Publish
         run: |

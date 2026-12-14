@@ -142,8 +142,28 @@ def registered_hooks() -> list[tuple[str, str]]:
     ]
 
 
+@pytest.fixture(params=["checkout", "cache", "published"])
+def plugin_hooks(request, tmp_path):
+    """The hooks directory to run from, in each layout the plugin is installed in.
+
+    cache: the plugin cache copy drops the hooks/lib symlink (measured
+    2026-08-03 on codex-cli 0.146). published: hooks/lib is a real folder.
+    """
+    if request.param == "checkout":
+        return HOOKS_DIR
+    plugin = tmp_path / "plugin"
+    hooks = plugin / "hooks"
+    hooks.mkdir(parents=True)
+    for script in HOOKS_DIR.glob("*.py"):
+        shutil.copy(script, hooks / script.name)
+    (plugin / "node_modules").symlink_to(REPO_ROOT / "node_modules")
+    if request.param == "published":
+        shutil.copytree(REPO_ROOT / "node_modules" / "claude-prompts" / "hooks" / "lib", hooks / "lib")
+    return hooks
+
+
 @pytest.mark.parametrize(("event", "script"), registered_hooks())
-def test_every_registered_hook_starts_against_the_installed_upstream(event, script, workspace):
+def test_every_registered_hook_starts_against_the_installed_upstream(event, script, workspace, plugin_hooks):
     """A claude-prompts release merges itself in, so one that drops a script a hook needs must fail here."""
     payload = {
         **CODEX_COMMON,
@@ -154,8 +174,25 @@ def test_every_registered_hook_starts_against_the_installed_upstream(event, scri
         "tool_input": {"command": "true"},
         "tool_response": "",
     }
-    result = run_adapter(script, payload, workspace)
+    result = run_adapter(script, payload, workspace, hooks_dir=plugin_hooks)
     assert result.returncode == 0, result.stderr
+
+
+def test_gate_enforce_runs_the_upstream_script_in_every_layout(workspace, plugin_hooks):
+    """A denial proves the upstream script answered, not only that the adapter started."""
+    payload = {
+        **CODEX_COMMON,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "mcp__codex-prompts__prompt_engine",
+        "tool_use_id": "tu-1",
+        "tool_input": {
+            "chain_id": "chain-demo#1",
+            "gate_verdict": "GATE_REVIEW: FAIL - criteria unmet",
+        },
+    }
+    result = run_adapter("gate-enforce.py", payload, workspace, hooks_dir=plugin_hooks)
+    assert result.returncode == 0, result.stderr
+    assert stdout_json(result)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 class TestPromptSuggest:
@@ -433,27 +470,6 @@ class TestBootstrapClientIdentity:
         out = stdout_json(result)
         assert out["client"] == ("codex" if client_aware else "legacy")
         assert out["payload"] == {**payload, "tool_name": "Task"}
-
-
-class TestCacheLayoutFallback:
-    """Tier 2 finding: the plugin cache drops the hooks/lib symlink."""
-
-    def test_adapters_resolve_lib_without_symlink(self, workspace, tmp_path):
-        cache_root = tmp_path / "cache-plugin"
-        cache_hooks = cache_root / "hooks"
-        cache_hooks.mkdir(parents=True)
-        for script in HOOKS_DIR.glob("*.py"):
-            shutil.copy(script, cache_hooks / script.name)
-        # node_modules present, hooks/lib symlink absent — as measured in
-        # ~/.codex/plugins/cache on codex-cli 0.146
-        (cache_root / "node_modules").symlink_to(REPO_ROOT / "node_modules")
-        payload = {
-            **CODEX_COMMON,
-            "hook_event_name": "UserPromptSubmit",
-            "prompt": "hello",
-        }
-        result = run_adapter("prompt-suggest.py", payload, workspace, hooks_dir=cache_hooks)
-        assert result.returncode == 0
 
 
 class TestMcpManifest:

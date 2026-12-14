@@ -2,10 +2,13 @@
 """
 Shared bootstrap for codex-prompts hook adapters.
 
-Resolves the shared claude-prompts hook library in both install layouts:
-- dev checkout: hooks/lib symlink -> ../node_modules/claude-prompts/hooks/lib
-- codex plugin cache: the cache copy drops symlinks (measured 2026-08-03 on
-  codex-cli 0.146), so fall back to node_modules/claude-prompts/hooks/lib.
+Loads the shared claude-prompts hook library and the upstream hook scripts from
+node_modules/claude-prompts/hooks. That packaged folder is the one place present
+in every install layout: the dev checkout (hooks/lib is a symlink into it), the
+Codex plugin cache (the cache copy drops symlinks, measured 2026-08-03 on
+codex-cli 0.146, so there is no hooks/lib) and the published plugin (hooks/lib is
+a real folder). hooks/lib is not used for lookup: beside a real hooks/lib the
+adapters would find themselves instead of the upstream scripts.
 
 Pins MCP_WORKSPACE to an OS-temp workspace before any lib import so hook state and
 the sandboxed bundled MCP server agree on runtime-state paths, and defaults Ralph's
@@ -25,20 +28,12 @@ _HOOKS_DIR = Path(__file__).resolve().parent
 _PLUGIN_ROOT = _HOOKS_DIR.parent
 
 
-def _resolve_lib_dir() -> Path:
-    symlinked = _HOOKS_DIR / "lib"
-    if (symlinked / "workspace.py").exists():
-        return symlinked.resolve()
-    fallback = _PLUGIN_ROOT / "node_modules" / "claude-prompts" / "hooks" / "lib"
-    if (fallback / "workspace.py").exists():
-        return fallback
+UPSTREAM_HOOKS_DIR = _PLUGIN_ROOT / "node_modules" / "claude-prompts" / "hooks"
+LIB_DIR = UPSTREAM_HOOKS_DIR / "lib"
+if not (LIB_DIR / "workspace.py").exists():
     raise FileNotFoundError(
-        f"claude-prompts hook lib not found at {symlinked} or {fallback}; run npm install"
+        f"claude-prompts hook lib not found at {LIB_DIR}; run npm install"
     )
-
-
-LIB_DIR = _resolve_lib_dir()
-UPSTREAM_HOOKS_DIR = LIB_DIR.parent
 
 os.environ.setdefault("MCP_WORKSPACE", str(Path(tempfile.gettempdir()) / "codex-prompts"))
 os.environ.setdefault("RALPH_SPAWN_CLIENT", "codex")
