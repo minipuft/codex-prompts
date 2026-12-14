@@ -196,9 +196,11 @@ class TestGateEnforce:
         out = stdout_json(result)
         assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-    def test_structured_fail_verdict_denies(self, workspace):
+    def test_structured_fail_verdict_answer_matches_upstream_script(self, workspace):
         # The exact payload shape that crashed PreToolUse in the first live
-        # E2E run (structured verdict object, preferred schema shape)
+        # E2E run (structured verdict object, preferred schema shape).
+        # Which verdicts upstream admits differs by version, so the adapter is
+        # checked only for passing the upstream answer through unchanged.
         payload = {
             **CODEX_COMMON,
             "hook_event_name": "PreToolUse",
@@ -214,10 +216,18 @@ class TestGateEnforce:
                 },
             },
         }
-        result = run_adapter("gate-enforce.py", payload, workspace)
-        assert result.returncode == 0
-        out = stdout_json(result)
-        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+        adapter = run_adapter("gate-enforce.py", payload, workspace)
+        upstream = subprocess.run(
+            ["python3", str(_codex_bootstrap.UPSTREAM_HOOKS_DIR / "gate-enforce.py")],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "MCP_WORKSPACE": str(workspace)},
+            timeout=30,
+        )
+        assert adapter.returncode == 0
+        assert upstream.returncode == 0
+        assert adapter.stdout == upstream.stdout
 
     def test_pass_verdict_allows(self, workspace):
         payload = {
@@ -227,7 +237,7 @@ class TestGateEnforce:
             "tool_use_id": "tu-1",
             "tool_input": {
                 "chain_id": "chain-demo#1",
-                "gate_verdict": "GATE_REVIEW: PASS - all criteria met",
+                "gate_verdict": {"overall": "PASS", "rationale": "all criteria met"},
             },
         }
         result = run_adapter("gate-enforce.py", payload, workspace)
@@ -387,6 +397,42 @@ class TestSessionSkills:
         )
         assert result.returncode == 0
         assert result.stdout.strip() == ""
+
+
+class TestBootstrapClientIdentity:
+    @pytest.mark.parametrize("client_aware", [True, False], ids=["client-aware", "legacy"])
+    def test_hook_receives_only_supported_client_argument(self, workspace, tmp_path, client_aware):
+        hooks = tmp_path / "plugin" / "hooks"
+        hooks.mkdir(parents=True)
+        shutil.copy(HOOKS_DIR / "_codex_bootstrap.py", hooks / "_codex_bootstrap.py")
+        (hooks / "adapter.py").write_text(
+            "from _codex_bootstrap import run_upstream_hook\n"
+            "run_upstream_hook('contract.py', remap_tool_name=True)\n",
+            encoding="utf-8",
+        )
+        shared_hooks = hooks.parent / "node_modules" / "claude-prompts" / "hooks"
+        (shared_hooks / "lib").mkdir(parents=True)
+        (shared_hooks / "lib" / "workspace.py").write_text("", encoding="utf-8")
+        signature = 'client_id="claude-code"' if client_aware else ""
+        identity = "client_id" if client_aware else '"legacy"'
+        (shared_hooks / "contract.py").write_text(
+            "import json, sys\n"
+            f"def main({signature}):\n"
+            "    payload = json.load(sys.stdin)\n"
+            f"    print(json.dumps({{'client': {identity}, 'payload': payload}}))\n",
+            encoding="utf-8",
+        )
+        payload = {
+            **CODEX_COMMON,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "collaborationspawn_agent",
+            "tool_input": {"task_name": "worker", "message": "opaque"},
+        }
+        result = run_adapter("adapter.py", payload, workspace, hooks_dir=hooks)
+        assert result.returncode == 0, result.stderr
+        out = stdout_json(result)
+        assert out["client"] == ("codex" if client_aware else "legacy")
+        assert out["payload"] == {**payload, "tool_name": "Task"}
 
 
 class TestCacheLayoutFallback:

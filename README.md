@@ -91,7 +91,7 @@ Installing a plugin does not trust its hooks. In a Codex session, run `/hooks`, 
 | Hook | Codex event | Behavior |
 |------|-------------|----------|
 | `prompt-suggest.py` | `UserPromptSubmit` | Detects `>>command` syntax and operators (`-->` chain, `==>` delegate, `::` gate, `@` framework, `#` style) and injects the exact `prompt_engine` call to run |
-| `gate-enforce.py` | `PreToolUse` (`.*prompt_engine`) | Denies execution when a gate verdict is FAIL or a pending gate lacks a verdict |
+| `gate-enforce.py` | `PreToolUse` (`.*prompt_engine`) | Denies execution when `claude-prompts` rejects the submitted gate verdict, or when a pending gate has none |
 | `delegation-enforce.py` | `PreToolUse` (`Bash\|apply_patch\|collaborationspawn_agent`) | While a `==>` delegation is pending, denies direct edits/commands and steers to subagent spawning |
 | `post-prompt-engine.py` | `PostToolUse` (`.*prompt_engine`) | Tracks chain step/gate state and injects the imperative next-step directive |
 | `ralph-stop.py` | `Stop` (timeout 120s) | Blocks turn end while a chain is unfinished or verification fails; feeds the reason back as the next turn |

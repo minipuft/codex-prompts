@@ -13,6 +13,7 @@ spawned-work client to codex (consumed by cli_spawner.SpawnConfig).
 """
 
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -87,4 +88,11 @@ def run_upstream_hook(script_name: str, remap_tool_name: bool = False) -> None:
             pass
         sys.stdin = io.StringIO(raw)
 
-    load_upstream_hook(script_name).main()
+    hook = load_upstream_hook(script_name)
+    # Name the client when the upstream hook accepts one: without it, the
+    # delegation hook applies Claude Code's run_in_background rule and refuses
+    # every Codex subagent.
+    if "client_id" in inspect.signature(hook.main).parameters:
+        hook.main(client_id="codex")
+    else:
+        hook.main()
