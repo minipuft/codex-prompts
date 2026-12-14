@@ -131,6 +131,33 @@ try {
     )
 
 
+def registered_hooks() -> list[tuple[str, str]]:
+    """Every (event, script) pair hooks.json starts."""
+    events = json.loads((HOOKS_DIR / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    return [
+        (event, hook["command"].rsplit("/", 1)[-1])
+        for event, matchers in events.items()
+        for matcher in matchers
+        for hook in matcher["hooks"]
+    ]
+
+
+@pytest.mark.parametrize(("event", "script"), registered_hooks())
+def test_every_registered_hook_starts_against_the_installed_upstream(event, script, workspace):
+    """A claude-prompts release merges itself in, so one that drops a script a hook needs must fail here."""
+    payload = {
+        **CODEX_COMMON,
+        "hook_event_name": event,
+        "source": "startup",
+        "prompt": "hello",
+        "tool_name": "Bash",
+        "tool_input": {"command": "true"},
+        "tool_response": "",
+    }
+    result = run_adapter(script, payload, workspace)
+    assert result.returncode == 0, result.stderr
+
+
 class TestPromptSuggest:
     def test_non_command_prompt_passes_through(self, workspace):
         result = run_adapter(
@@ -275,21 +302,6 @@ class TestPostPromptEngine:
         }
         result = run_adapter("post-prompt-engine.py", payload, workspace)
         assert result.returncode == 0
-
-
-class TestRalphContextTracker:
-    def test_silent_without_active_session(self, workspace):
-        payload = {
-            **CODEX_COMMON,
-            "hook_event_name": "PostToolUse",
-            "tool_name": "apply_patch",
-            "tool_use_id": "tu-6",
-            "tool_input": {"command": "*** Begin Patch\n*** End Patch"},
-            "tool_response": {"content": "ok"},
-        }
-        result = run_adapter("ralph-context-tracker.py", payload, workspace)
-        assert result.returncode == 0
-        assert result.stdout.strip() == ""
 
 
 class TestRalphStop:
